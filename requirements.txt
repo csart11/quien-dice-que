@@ -1,0 +1,19 @@
+# Phase 1
+pypdf
+requests
+# OCR fallback (also needs tesseract-ocr + poppler on the system)
+pytesseract
+pdf2image
+Pillow
+# Phase 2-3: NLP
+spacy
+nltk
+scikit-learn
+pandas
+# Phase 4: embeddings / RAG
+sentence-transformers
+faiss-cpu
+# Phase 5: serving
+fastapi
+uvicorn
+streamlit

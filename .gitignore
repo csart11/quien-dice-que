@@ -1,0 +1,6 @@
+data/raw/
+data/procesado/
+__pycache__/
+.venv/
+*.pt
+.env
