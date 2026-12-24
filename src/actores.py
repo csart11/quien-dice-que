@@ -57,6 +57,7 @@ EXCLUIDOS = {
     "registro", "instituto", "secretaría", "comisión", "comité",
     "entidades", "federación", "estado", "la ley", "ley", "artículo",
     "decreto", "república", "más", "convocatoria(s", "tel", "c. p",
+    "S.A. de C.V", "Centro", "Escudo Nacional"
 }
 
 # Fragmentos rotos: entidades que terminan en preposición o artículo.
