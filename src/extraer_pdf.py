@@ -29,11 +29,33 @@ URL_EJEMPLO = "https://dof.gob.mx/2026/PRESREP/RCRJL_03032026_VES.pdf"
 UMBRAL_TEXTO = 50  # caracteres mínimos para considerar que hay texto nativo
 
 
-def descargar(url: str, destino: Path) -> Path:
+def descargar(url: str, destino: Path, intentos: int = 6) -> Path:
     destino.parent.mkdir(parents=True, exist_ok=True)
-    req = urllib.request.Request(url, headers={"User-Agent": "quien-dice-que/0.1"})
-    with urllib.request.urlopen(req, timeout=60) as r:
-        datos = r.read()
+    # El servidor del DOF a veces corta descargas grandes a la mitad:
+    # un PDF incompleto no sirve, se reintenta la descarga completa.
+    import http.client
+    datos = b""
+    ultimo_error = None
+    for intento in range(intentos):
+        headers = {"User-Agent": "quien-dice-que/0.1"}
+        if datos:  # reanudar donde se cortó, no empezar de cero
+            headers["Range"] = f"bytes={len(datos)}-"
+        req = urllib.request.Request(url, headers=headers)
+        try:
+            with urllib.request.urlopen(req, timeout=120) as r:
+                if datos and r.status != 206:
+                    datos = b""  # el servidor ignoró el Range
+                datos += r.read()
+            break
+        except http.client.IncompleteRead as e:
+            datos += e.partial
+            ultimo_error = e
+            time.sleep(2 * (intento + 1))
+        except Exception as e:
+            ultimo_error = e
+            time.sleep(2 * (intento + 1))
+    else:
+        raise ultimo_error
     if not datos.startswith(b"%PDF"):
         raise ValueError(f"La URL no devolvió un PDF: {url}")
     destino.write_bytes(datos)
