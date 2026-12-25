@@ -79,29 +79,53 @@ def construir_indice(fragmentos: list[dict], carpeta_indice: Path, modelo):
     carpeta_indice.mkdir(parents=True, exist_ok=True)
     faiss.write_index(indice, str(carpeta_indice / "notas.faiss"))
     (carpeta_indice / "notas.json").write_text(
-        json.dumps([{k: v for k, v in f.items() if k != "texto"}
-                    for f in fragmentos], ensure_ascii=False, indent=2),
+        json.dumps(fragmentos, ensure_ascii=False, indent=2),
         encoding="utf-8")
     return indice
 
 
+def _normalizar(texto: str) -> str:
+    import unicodedata
+    return "".join(c for c in unicodedata.normalize("NFD", texto.lower())
+                   if unicodedata.category(c) != "Mn")
+
+
 def buscar(indice, fragmentos: list[dict], modelo,
            pregunta: str, top: int) -> list[tuple[float, dict]]:
-    """Busca fragmentos y deduplica por nota, quedándose con el
-    fragmento más parecido de cada una."""
+    """Búsqueda híbrida: similitud semántica + palabras clave.
+
+    Solo semántica, una nota gigante con cientos de fragmentos
+    inunda los resultados y una nota corta que dice "aguacate"
+    literalmente puede perder. El puntaje combina ambas señales
+    y se deduplica por nota.
+    """
     from sklearn.preprocessing import normalize
 
     vector = normalize(modelo.encode([pregunta])).astype("float32")
-    # Se piden más candidatos porque varios pueden ser de la
-    # misma nota.
-    similitudes, posiciones = indice.search(vector, top * 10)
+    similitudes, posiciones = indice.search(
+        vector, min(len(fragmentos), top * 40))
+    candidatos = {int(p): float(s)
+                  for s, p in zip(similitudes[0], posiciones[0])}
+
+    palabras = [p for p in _normalizar(pregunta).split() if len(p) > 3]
+    puntajes = {}
+    for pos, fragmento in enumerate(fragmentos):
+        texto = _normalizar(fragmento.get("texto", ""))
+        clave = (sum(texto.count(p) for p in palabras) / len(palabras)
+                 if palabras else 0)
+        if pos in candidatos or clave > 0:
+            # clave se acota: 3+ menciones ya es señal fuerte
+            puntajes[pos] = (0.7 * candidatos.get(pos, 0.0)
+                             + 0.3 * min(clave, 3) / 3)
+
+    ordenados = sorted(puntajes.items(), key=lambda x: -x[1])
     vistos, resultados = set(), []
-    for similitud, pos in zip(similitudes[0], posiciones[0]):
+    for pos, puntaje in ordenados:
         fragmento = fragmentos[pos]
         if fragmento["documento"] in vistos:
             continue
         vistos.add(fragmento["documento"])
-        resultados.append((float(similitud), fragmento))
+        resultados.append((puntaje, fragmento))
         if len(resultados) >= top:
             break
     return resultados
