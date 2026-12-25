@@ -5,10 +5,10 @@ collect official gazette PDFs, split them into individual notes, extract
 actors, topics and stated commitments, classify notes by issuing agency, and
 query the archive semantically — always with the source citation attached.
 
-**Status: phases 1–4 (first half) working.** Ingestion, note splitting, NER,
-topic clustering, commitment extraction, a supervised agency classifier and
-FAISS semantic search all run end to end on real DOF data. RAG answer
-generation and serving (FastAPI/Docker) are next.
+**Status: phases 1–4 working.** Ingestion, note splitting, NER, topic
+clustering, commitment extraction, a supervised agency classifier, hybrid
+semantic search and RAG answers with citations all run end to end on real
+DOF data. Serving (FastAPI/Docker) is next.
 
 ## Why
 
@@ -42,10 +42,17 @@ every result carries its agency, title, document and pages.
    a date in the same sentence.
 6. **Agency classifier** (`clasificador.py`) — supervised TF-IDF + logistic
    regression predicting which agency issued a note.
-7. **Semantic search** (`buscador.py`) — 384-dim sentence-transformer
-   embeddings indexed in FAISS (normalized vectors, so inner product =
-   cosine similarity). Results always print similarity, agency, title,
-   source document and pages.
+7. **Hybrid search** (`buscador.py`) — notes are split into 1,000-character
+   chunks (200 overlap), each chunk embedded with a multilingual
+   sentence-transformer (384-dim, normalized, so FAISS inner product =
+   cosine similarity). Ranking combines semantic similarity with literal
+   keyword matching (50/50, stopwords filtered), then deduplicates by note.
+   Results always print score, agency, title, source document and pages.
+8. **RAG answers** (`preguntar.py`) — the top sources go to an LLM (free
+   API tier: Groq or Gemini, key via environment variable) under strict
+   rules: answer only from the sources, cite every claim, say what is
+   missing instead of inventing, and refuse only when the sources are
+   unrelated to the question.
 
 ## Results so far (December 2026)
 
@@ -64,18 +71,30 @@ every result carries its agency, title, document and pages.
   obligations, 2,028 deadlines, 628 entries into force, 1,272 with a date in
   the same sentence. Precision on a hand-checked sample is not measured yet.
 - **Agency classifier:** TF-IDF + logistic regression on 844 notes across 27
-  agencies (≥10 notes each), stratified 75/25 split: **accuracy 0.976, macro
-  F1 0.952**, 5 errors in 211 test notes. This number is **inflated by label
-  leakage** — notes name their own issuing agency in the text. The honest
-  experiment (strip agency names, then compare against BETO) is pending, and
-  the leakage is documented rather than hidden.
-- **Semantic search:** "precios de gasolina" correctly retrieves Hacienda's
-  weekly gasoline-stimulus agreements (~0.58 similarity) even though the
-  titles never say "precios". "¿Cuál es la inflación de noviembre?" retrieves
-  unrelated notes up to 0.601 — inflation is published by INEGI, not the DOF,
-  so the archive simply has no answer. Lesson: a similarity threshold alone
-  does not separate hits from misses; coherence among the top-5 results is
-  the better signal. That finding shapes the RAG design.
+  agencies (≥10 notes each), stratified 75/25 split: accuracy 0.976, macro
+  F1 0.952. That number is **inflated by label leakage** — notes name their
+  own issuing agency in the text. Stripping agency names and acronyms
+  (`--sin-fuga`) gives the honest baseline: **accuracy 0.934, macro F1
+  0.888**, 14 errors, mostly thematic neighbors (Agriculture vs. Agrarian
+  Development, Supreme Court vs. Judicial Administration). Content alone
+  identifies the agency; the name was help, not a crutch. BETO has to beat
+  0.934.
+- **Search, three failures fixed by testing:** (1) One vector per note
+  (title + first 1,500 chars) missed an existing avocado note — every DOF
+  note opens with the same legal boilerplate, which drowned the topic.
+  Chunking fixed it. (2) Pure semantic ranking let giant notes (a 421-page
+  job-posting annex) flood results; hybrid keyword+semantic ranking fixed
+  it — after fixing the keyword signal itself, which first counted
+  "publicó"→"público", a word present in half the gazette, and then needed
+  its weight raised from 30% to 50% before a literal "aguacate" mention
+  could outrank diffuse semantic similarity. (3) A similarity threshold
+  alone does not separate hits from misses (real gasoline hits ~0.58, a
+  false inflation hit 0.60); top-5 coherence is the better signal. The
+  index holds **62,323 chunks** from 961 notes.
+- **RAG:** answers with citations for avocado regulations, November
+  inflation (INEGI does publish the CPI in the DOF — monthly +0.78%,
+  found only after chunking) and gasoline (sources carry stimulus amounts,
+  not pump prices, and the answer says so instead of inventing prices).
 
 ## Quickstart
 
@@ -88,8 +107,11 @@ python src/actores.py
 python src/temas.py --carpeta data/procesado/notas --k 12
 python src/temas_embeddings.py --k 12
 python src/compromisos.py
-python src/clasificador.py
-python src/buscador.py "precios de gasolina" --top 5
+python src/clasificador.py --sin-fuga
+python src/buscador.py "qué se publicó sobre aguacate" --top 5
+# RAG: free key from console.groq.com or aistudio.google.com
+export GROQ_API_KEY="..."   # PowerShell: $env:GROQ_API_KEY = "..."
+python src/preguntar.py "precios de gasolina"
 ```
 
 The first `buscador.py` run embeds the notes and builds the FAISS index in
@@ -99,10 +121,9 @@ The first `buscador.py` run embeds the notes and builds the FAISS index in
 
 ## Roadmap
 
-- RAG answers with citations over the semantic index (LLM choice open:
-  free API vs. small local model), with an explicit "not in the archive"
-  path based on top-k coherence.
-- No-leakage classifier rerun + BETO comparison.
+- BETO comparison against the 0.934 no-leakage baseline.
+- Topic clustering with chunk-averaged embeddings vs. note-opening
+  embeddings (`temas_embeddings.py --fragmentos`).
 - OCR validated on the 239 textless pages.
 - Hand-checked precision sample for commitment extraction.
 - FastAPI + Docker serving, public demo on Hugging Face Spaces.
