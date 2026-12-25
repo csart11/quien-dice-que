@@ -1,13 +1,17 @@
 """Fase 4: buscador semántico sobre las notas del DOF.
 
-Embebe cada nota con sentence-transformers multilingüe, guarda
-los vectores en un índice FAISS y responde preguntas en lenguaje
-natural con las notas más parecidas, citando documento,
-dependencia, título y páginas. Sin cita no hay respuesta: cada
-resultado trae su fuente.
+Cada nota se parte en fragmentos de ~1,000 caracteres y cada
+fragmento se embebe por separado: el arranque de una nota del
+DOF es fórmula jurídica ("Al margen un sello...") y el tema
+real puede aparecer páginas después. Buscar por fragmento y
+deduplicar por nota recupera mucho mejor que un vector por nota.
+
+Los vectores viven en un índice FAISS; cada resultado cita
+documento, dependencia, título y páginas. Sin cita no hay
+respuesta.
 
 Primera corrida: crea el índice en data/indice/. Después solo
-carga y busca.
+carga y busca. Al recolectar más días: --reconstruir.
 
 Instalación:
     pip install sentence-transformers faiss-cpu
@@ -25,31 +29,49 @@ import sys
 from pathlib import Path
 
 MODELO = "paraphrase-multilingual-MiniLM-L12-v2"
-CARACTERES = 1500
+TAM_FRAGMENTO = 1000
+SOLAPE = 200
 
 
-def cargar_notas(carpeta: Path) -> list[dict]:
-    notas = []
+def fragmentar(texto: str) -> list[str]:
+    texto = " ".join(texto.split())
+    if len(texto) <= TAM_FRAGMENTO:
+        return [texto] if texto else []
+    fragmentos = []
+    paso = TAM_FRAGMENTO - SOLAPE
+    for inicio in range(0, len(texto), paso):
+        fragmento = texto[inicio:inicio + TAM_FRAGMENTO]
+        if len(fragmento) > 100:
+            fragmentos.append(fragmento)
+        if inicio + TAM_FRAGMENTO >= len(texto):
+            break
+    return fragmentos
+
+
+def cargar_fragmentos(carpeta: Path) -> list[dict]:
+    fragmentos = []
     for archivo in sorted(carpeta.glob("dof_*.json")):
         datos = json.loads(archivo.read_text(encoding="utf-8"))
         texto = "\n".join(p["texto"] for p in datos.get("paginas", []))
-        notas.append({
-            "documento": archivo.stem,
-            "dependencia": datos.get("dependencia", ""),
-            "titulo": datos.get("titulo", ""),
-            "pagina_inicio": datos.get("pagina_inicio", ""),
-            "pagina_fin": datos.get("pagina_fin", ""),
-            "texto": (datos.get("titulo", "") + "\n" + texto)[:CARACTERES],
-            "extracto": " ".join(texto.split())[:300],
-        })
-    return notas
+        completo = datos.get("titulo", "") + "\n" + texto
+        for fragmento in fragmentar(completo):
+            fragmentos.append({
+                "documento": archivo.stem,
+                "dependencia": datos.get("dependencia", ""),
+                "titulo": datos.get("titulo", ""),
+                "pagina_inicio": datos.get("pagina_inicio", ""),
+                "pagina_fin": datos.get("pagina_fin", ""),
+                "texto": fragmento,
+                "extracto": fragmento[:300],
+            })
+    return fragmentos
 
 
-def construir_indice(notas: list[dict], carpeta_indice: Path, modelo):
+def construir_indice(fragmentos: list[dict], carpeta_indice: Path, modelo):
     import faiss
     from sklearn.preprocessing import normalize
 
-    vectores = modelo.encode([n["texto"] for n in notas],
+    vectores = modelo.encode([f["texto"] for f in fragmentos],
                              batch_size=32, show_progress_bar=True)
     vectores = normalize(vectores).astype("float32")
     indice = faiss.IndexFlatIP(vectores.shape[1])  # coseno vía IP
@@ -57,10 +79,32 @@ def construir_indice(notas: list[dict], carpeta_indice: Path, modelo):
     carpeta_indice.mkdir(parents=True, exist_ok=True)
     faiss.write_index(indice, str(carpeta_indice / "notas.faiss"))
     (carpeta_indice / "notas.json").write_text(
-        json.dumps([{k: v for k, v in n.items() if k != "texto"}
-                    for n in notas], ensure_ascii=False, indent=2),
+        json.dumps([{k: v for k, v in f.items() if k != "texto"}
+                    for f in fragmentos], ensure_ascii=False, indent=2),
         encoding="utf-8")
     return indice
+
+
+def buscar(indice, fragmentos: list[dict], modelo,
+           pregunta: str, top: int) -> list[tuple[float, dict]]:
+    """Busca fragmentos y deduplica por nota, quedándose con el
+    fragmento más parecido de cada una."""
+    from sklearn.preprocessing import normalize
+
+    vector = normalize(modelo.encode([pregunta])).astype("float32")
+    # Se piden más candidatos porque varios pueden ser de la
+    # misma nota.
+    similitudes, posiciones = indice.search(vector, top * 10)
+    vistos, resultados = set(), []
+    for similitud, pos in zip(similitudes[0], posiciones[0]):
+        fragmento = fragmentos[pos]
+        if fragmento["documento"] in vistos:
+            continue
+        vistos.add(fragmento["documento"])
+        resultados.append((float(similitud), fragmento))
+        if len(resultados) >= top:
+            break
+    return resultados
 
 
 def main() -> None:
@@ -77,7 +121,6 @@ def main() -> None:
     try:
         import faiss
         from sentence_transformers import SentenceTransformer
-        from sklearn.preprocessing import normalize
     except ImportError:
         sys.exit("Falta: pip install sentence-transformers faiss-cpu "
                  "scikit-learn")
@@ -88,21 +131,20 @@ def main() -> None:
 
     if ruta_indice.exists() and not args.reconstruir:
         indice = faiss.read_index(str(ruta_indice))
-        notas = json.loads(ruta_notas.read_text(encoding="utf-8"))
-        print(f"Índice cargado: {len(notas)} notas")
+        fragmentos = json.loads(ruta_notas.read_text(encoding="utf-8"))
+        print(f"Índice cargado: {len(fragmentos)} fragmentos")
     else:
-        notas = cargar_notas(args.carpeta)
-        if not notas:
+        fragmentos = cargar_fragmentos(args.carpeta)
+        if not fragmentos:
             sys.exit(f"Sin notas en {args.carpeta}. Corre notas.py.")
-        print(f"Creando índice con {len(notas)} notas...")
-        indice = construir_indice(notas, args.indice, modelo)
-
-    vector = normalize(modelo.encode([args.pregunta])).astype("float32")
-    similitudes, posiciones = indice.search(vector, args.top)
+        notas = len({f["documento"] for f in fragmentos})
+        print(f"Creando índice: {notas} notas, "
+              f"{len(fragmentos)} fragmentos...")
+        indice = construir_indice(fragmentos, args.indice, modelo)
 
     print(f"\nPregunta: {args.pregunta}\n")
-    for similitud, pos in zip(similitudes[0], posiciones[0]):
-        nota = notas[pos]
+    for similitud, nota in buscar(indice, fragmentos, modelo,
+                                  args.pregunta, args.top):
         print(f"[{similitud:.3f}] {nota['dependencia']}")
         print(f"  {nota['titulo']}")
         print(f"  Fuente: {nota['documento']}, "

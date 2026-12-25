@@ -14,6 +14,10 @@ Instalación:
 
 Uso:
     python src/temas_embeddings.py --carpeta data/procesado/notas --k 12
+    python src/temas_embeddings.py --k 12 --fragmentos
+        # vector por nota = promedio de embeddings de sus
+        # fragmentos de 1,000 caracteres (todo el contenido,
+        # no solo el arranque con fórmula jurídica)
 """
 from __future__ import annotations
 
@@ -38,8 +42,35 @@ def cargar(carpeta: Path) -> tuple[list[str], list[str]]:
             p["texto"] for p in datos.get("paginas", []))
         if texto.strip():
             nombres.append(archivo.stem)
-            textos.append(texto[:CARACTERES])
+            textos.append(texto)
     return nombres, textos
+
+
+def embeber(modelo, textos: list[str], por_fragmentos: bool):
+    """Un vector por nota: arranque de 1,000 caracteres, o
+    promedio de fragmentos de toda la nota."""
+    import numpy as np
+
+    if not por_fragmentos:
+        return modelo.encode([t[:CARACTERES] for t in textos],
+                             batch_size=32, show_progress_bar=True)
+
+    from buscador import fragmentar
+
+    fragmentos, dueno = [], []
+    for i, texto in enumerate(textos):
+        for fragmento in fragmentar(texto):
+            fragmentos.append(fragmento)
+            dueno.append(i)
+    print(f"{len(fragmentos)} fragmentos de {len(textos)} notas")
+    vectores_frag = modelo.encode(fragmentos, batch_size=32,
+                                  show_progress_bar=True)
+    vectores = np.zeros((len(textos), vectores_frag.shape[1]))
+    conteo = np.zeros(len(textos))
+    for vector, i in zip(vectores_frag, dueno):
+        vectores[i] += vector
+        conteo[i] += 1
+    return vectores / conteo[:, None]
 
 
 def palabras_clave(textos: list[str], etiquetas, k: int,
@@ -74,6 +105,9 @@ def main() -> None:
     ap.add_argument("--k", type=int, default=12)
     ap.add_argument("--modelo", default=MODELO)
     ap.add_argument("--palabras", type=int, default=10)
+    ap.add_argument("--fragmentos", action="store_true",
+                    help="promediar embeddings de fragmentos de "
+                         "toda la nota en vez del arranque")
     args = ap.parse_args()
 
     try:
@@ -90,8 +124,7 @@ def main() -> None:
     print(f"{len(nombres)} documentos, modelo {args.modelo}")
 
     modelo = SentenceTransformer(args.modelo)
-    vectores = modelo.encode(textos, batch_size=32,
-                             show_progress_bar=True)
+    vectores = embeber(modelo, textos, args.fragmentos)
     # Normalizar: KMeans sobre vectores unitarios agrupa por
     # similitud coseno, que es lo que importa en embeddings.
     vectores = normalize(vectores)
