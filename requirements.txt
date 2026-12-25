@@ -13,6 +13,8 @@ pandas
 # Phase 4: embeddings / RAG
 sentence-transformers
 faiss-cpu
+groq
+google-genai
 # Phase 5: serving
 fastapi
 uvicorn
