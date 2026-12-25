@@ -88,7 +88,8 @@ def llamar_llm(prompt: str) -> str:
             model=os.environ.get("GROQ_MODELO", "openai/gpt-oss-120b"),
             messages=[{"role": "system", "content": INSTRUCCION},
                       {"role": "user", "content": prompt}],
-            temperature=0.1)
+            temperature=0,
+            seed=42)
         return respuesta.choices[0].message.content
 
     if os.environ.get("GEMINI_API_KEY"):
@@ -114,7 +115,19 @@ def main() -> None:
     args = ap.parse_args()
 
     fuentes = recuperar(args.pregunta, args.indice, args.top)
-    respuesta = llamar_llm(armar_prompt(args.pregunta, fuentes))
+    prompt = armar_prompt(args.pregunta, fuentes)
+    respuesta = llamar_llm(prompt)
+    # El LLM no es determinista ni con temperature=0 y seed:
+    # a veces se niega aunque las fuentes sí tratan el tema.
+    # Si se niega pero la mejor fuente es muy parecida, se
+    # reintenta una vez recordándole la regla.
+    if ("no aparece en las fuentes" in respuesta
+            and fuentes and fuentes[0][0] > 0.6):
+        respuesta = llamar_llm(
+            prompt + "\n\nNota: las fuentes recuperadas sí tratan "
+            "el tema de la pregunta. No te niegues: di qué dato "
+            "exacto falta, si falta, y resume lo que las fuentes "
+            "sí contienen, con citas.")
 
     print(f"\nPregunta: {args.pregunta}\n")
     print(respuesta)
