@@ -5,10 +5,12 @@ collect official gazette PDFs, split them into individual notes, extract
 actors, topics and stated commitments, classify notes by issuing agency, and
 query the archive semantically — always with the source citation attached.
 
-**Status: phases 1–4 working.** Ingestion, note splitting, NER, topic
+**Status: phases 1–5 working.** Ingestion, note splitting, NER, topic
 clustering, commitment extraction, a supervised agency classifier, hybrid
 semantic search and RAG answers with citations all run end to end on real
-DOF data. Serving (FastAPI/Docker) is next.
+DOF data, and the search/RAG layer is served by a local FastAPI app
+(`src/api.py`, verified locally; a `Dockerfile` is included) and by a
+public demo: https://huggingface.co/spaces/cesart11/quien-dice-que
 
 ## Why
 
@@ -52,7 +54,15 @@ every result carries its agency, title, document and pages.
    API tier: Groq or Gemini, key via environment variable) under strict
    rules: answer only from the sources, cite every claim, say what is
    missing instead of inventing, and refuse only when the sources are
-   unrelated to the question.
+   unrelated to the question. A guard retries once when the model refuses
+   despite a high-scoring top source (> 0.6), since the provider does not
+   guarantee deterministic output even at temperature 0 with a fixed seed.
+9. **Serving** (`api.py`) — FastAPI app reusing the search and RAG layers,
+   with `/salud`, `/buscar` and `/preguntar` endpoints returning JSON with
+   the answer and its sources. The embedding model and FAISS index load
+   once at startup instead of on every request. Interactive docs are
+   generated automatically at `/docs`. A `Dockerfile` packages the API;
+   the index is mounted as a volume, not baked into the image.
 
 ## Results so far (December 2026)
 
@@ -63,10 +73,13 @@ every result carries its agency, title, document and pages.
   cleaning filters.
 - **Topics:** at k=12 both methods produce readable themes (Banxico/finance,
   agrarian/Tren Maya, religious associations, Secretaría de las Mujeres,
-  judicial edicts, gasoline stimuli, public tenders…). Embeddings reached
-  silhouette 0.177 — a technical tie with the cheap TF-IDF baseline
-  (0.166 at k=8, rising with k). Embeddings separate by meaning; TF-IDF by
-  exact vocabulary (it kept gasoline as its own topic; embeddings merged it).
+  judicial edicts, gasoline stimuli, public tenders…). Note-opening
+  embeddings reached silhouette 0.177 — a technical tie with the cheap
+  TF-IDF baseline (0.166 at k=8, rising with k). Chunk-averaged embeddings
+  (`temas_embeddings.py --fragmentos`, one vector per note averaged over
+  its 62,323 chunks) improved it to **0.196** and brought gasoline back as
+  its own topic, at the cost of 52 minutes of CPU embedding versus seconds
+  for the opening-only version.
 - **Commitments:** 12,718 pattern hits across 53 documents — 9,826 generic
   obligations, 2,028 deadlines, 628 entries into force, 1,272 with a date in
   the same sentence. Precision on a hand-checked sample is not measured yet.
@@ -95,10 +108,12 @@ every result carries its agency, title, document and pages.
   inflation (INEGI does publish the CPI in the DOF — monthly +0.78%,
   found only after chunking) and gasoline (sources carry stimulus amounts,
   not pump prices, and the answer says so instead of inventing prices).
+- **API:** `/buscar` and `/preguntar` verified locally through the
+  interactive `/docs` page; model and index load once at startup.
 
 ## Quickstart
 
-```bash
+```
 pip install -r requirements.txt
 python -m spacy download es_core_news_lg
 python src/recolectar.py --dias 7
@@ -109,24 +124,24 @@ python src/temas_embeddings.py --k 12
 python src/compromisos.py
 python src/clasificador.py --sin-fuga
 python src/buscador.py "qué se publicó sobre aguacate" --top 5
+
 # RAG: free key from console.groq.com or aistudio.google.com
-export GROQ_API_KEY="..."   # PowerShell: $env:GROQ_API_KEY = "..."
+export GROQ_API_KEY=...
 python src/preguntar.py "precios de gasolina"
+
+# API (same terminal, so the key is visible to it)
+uvicorn src.api:app --reload
+# then open http://127.0.0.1:8000/docs
 ```
 
-The first `buscador.py` run embeds the notes and builds the FAISS index in
-`data/indice/`; later runs load it and answer immediately. Use
-`--reconstruir` after collecting more days. OCR additionally needs
-`tesseract-ocr` (Spanish data) and `poppler` installed on the system.
+The first `buscador.py` run embeds the notes and builds the FAISS index in `data/indice/`; later runs load it and answer immediately. Use `--reconstruir` after
+collecting more days. OCR additionally needs `tesseract-ocr` (Spanish data) and `poppler` installed on the system.
 
 ## Roadmap
 
 - BETO comparison against the 0.934 no-leakage baseline.
-- Topic clustering with chunk-averaged embeddings vs. note-opening
-  embeddings (`temas_embeddings.py --fragmentos`).
 - OCR validated on the 239 textless pages.
 - Hand-checked precision sample for commitment extraction.
-- FastAPI + Docker serving, public demo on Hugging Face Spaces.
 - Cross-check presidential morning-conference announcements against what
   later appears in the DOF.
 
