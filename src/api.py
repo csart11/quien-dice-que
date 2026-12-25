@@ -90,7 +90,7 @@ def preguntar_endpoint(q: str = Query(..., min_length=2),
                        top: int = Query(5, ge=1, le=10)):
     fuentes = buscar(estado["indice"], estado["fragmentos"],
                      estado["modelo"], q, top)
-    prompt = armar_prompt(q, fuentes)
+    prompt = armar_prompt(q, fuentes, estado["fragmentos"])
     try:
         respuesta = llamar_llm(prompt)
     except SystemExit as e:

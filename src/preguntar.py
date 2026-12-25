@@ -60,10 +60,33 @@ def recuperar(pregunta: str, carpeta_indice: Path, top: int):
     fragmentos = json.loads((carpeta_indice / "notas.json")
                             .read_text(encoding="utf-8"))
     modelo = SentenceTransformer(MODELO)
-    return buscar(indice, fragmentos, modelo, pregunta, top)
+    return buscar(indice, fragmentos, modelo, pregunta, top), fragmentos
 
 
-def armar_prompt(pregunta: str, fuentes: list) -> str:
+def _contexto(nota: dict, fragmentos: list | None) -> str:
+    """Recuperación padre-hijo: se busca por fragmento, pero al
+    LLM se le pasa la nota completa reconstruida desde sus
+    fragmentos. Si la nota es gigante, una ventana amplia
+    alrededor del fragmento que coincidió."""
+    if not fragmentos:
+        return nota["extracto"]
+    propios = [f for f in fragmentos
+               if f["documento"] == nota["documento"]]
+    if not propios:
+        return nota["extracto"]
+    # Siempre ventana: dos fragmentos antes y dos después del
+    # que coincidió. La capa gratis de Groq limita a 8,000
+    # tokens por minuto y la nota completa se pasa.
+    idx = next((i for i, f in enumerate(propios)
+                if f["extracto"] == nota["extracto"]), None)
+    if idx is None:
+        return nota["extracto"]
+    vecinos = propios[max(0, idx - 2):idx + 3]
+    return "\n".join(f.get("texto", f["extracto"]) for f in vecinos)
+
+
+def armar_prompt(pregunta: str, fuentes: list,
+                 fragmentos: list | None = None) -> str:
     bloques = []
     for i, (similitud, nota) in enumerate(fuentes, start=1):
         bloques.append(
@@ -71,7 +94,7 @@ def armar_prompt(pregunta: str, fuentes: list) -> str:
             f"Documento: {nota['documento']}, páginas "
             f"{nota['pagina_inicio']}-{nota['pagina_fin']} "
             f"(similitud {similitud:.3f})\n"
-            f"Extracto: {nota['extracto']}")
+            f"Texto: {_contexto(nota, fragmentos)}")
     return ("Fuentes:\n\n" + "\n\n".join(bloques) +
             f"\n\nPregunta: {pregunta}")
 
@@ -114,8 +137,9 @@ def main() -> None:
     ap.add_argument("--top", type=int, default=5)
     args = ap.parse_args()
 
-    fuentes = recuperar(args.pregunta, args.indice, args.top)
-    prompt = armar_prompt(args.pregunta, fuentes)
+    fuentes, fragmentos = recuperar(args.pregunta, args.indice,
+                                    args.top)
+    prompt = armar_prompt(args.pregunta, fuentes, fragmentos)
     respuesta = llamar_llm(prompt)
     # El LLM no es determinista ni con temperature=0 y seed:
     # a veces se niega aunque las fuentes sí tratan el tema.
