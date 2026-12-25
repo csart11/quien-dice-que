@@ -107,16 +107,26 @@ def buscar(indice, fragmentos: list[dict], modelo,
     candidatos = {int(p): float(s)
                   for s, p in zip(similitudes[0], posiciones[0])}
 
-    palabras = [p for p in _normalizar(pregunta).split() if len(p) > 3]
+    # Sin stopwords: "qué se publicó sobre aguacate" dejaba
+    # "publico" y "sobre" como palabras clave, y "público"
+    # aparece en medio DOF. Solo cuentan las palabras con tema.
+    from temas import STOPWORDS
+    vacias = {_normalizar(p) for p in STOPWORDS} | {
+        "publico", "publica", "publicado", "publicada", "publicaron",
+        "sobre", "segun", "dice", "dijo", "hizo", "hay", "fue"}
+    palabras = [p for p in _normalizar(pregunta).split()
+                if len(p) > 3 and p not in vacias]
     puntajes = {}
     for pos, fragmento in enumerate(fragmentos):
         texto = _normalizar(fragmento.get("texto", ""))
         clave = (sum(texto.count(p) for p in palabras) / len(palabras)
                  if palabras else 0)
         if pos in candidatos or clave > 0:
-            # clave se acota: 3+ menciones ya es señal fuerte
-            puntajes[pos] = (0.7 * candidatos.get(pos, 0.0)
-                             + 0.3 * min(clave, 3) / 3)
+            # Una mención literal ya es señal fuerte: con peso
+            # bajo, las notas gigantes ganaban por similitud
+            # semántica difusa sin mencionar el tema.
+            puntajes[pos] = (0.5 * candidatos.get(pos, 0.0)
+                             + 0.5 * min(clave, 2) / 2)
 
     ordenados = sorted(puntajes.items(), key=lambda x: -x[1])
     vistos, resultados = set(), []

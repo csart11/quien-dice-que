@@ -33,9 +33,14 @@ Reglas:
 - Responde en español, breve y directo.
 - Cada afirmación lleva su cita entre corchetes con el número de \
 fuente, por ejemplo [1] o [2][3].
-- Si las fuentes no contienen la respuesta, di exactamente: \
-"Eso no aparece en las fuentes recuperadas del archivo." \
-No completes con conocimiento propio.
+- Si las fuentes tratan el tema pero no traen el dato exacto \
+que se pide, dilo y resume lo que sí traen, con citas. \
+Ejemplo: si preguntan precios y las fuentes son estímulos \
+fiscales a gasolinas, responde que las fuentes no dan precios \
+al público pero sí los montos de estímulos, y resume eso.
+- Solo si las fuentes no tienen relación con la pregunta, di \
+exactamente: "Eso no aparece en las fuentes recuperadas del \
+archivo." No completes con conocimiento propio.
 - No inventes fechas, montos ni dependencias que no estén en las fuentes.
 """
 
